@@ -85,6 +85,17 @@ seq -f %.0f 70000000 70000999 |
 
 Result: `{"id":1,"status":200,"body":{...}}`, plus `"error":{"kind","message"}` when it failed.
 
+All pages of many `/v1` lists, `--all` and optionally `--max-pages N` (of each list):
+
+```bash
+jq -R -c '{id: ., path: "/v1/accounts/\(.)/transactions"}' addresses.txt |
+  trongrid-proxy batch --all > pages.jsonl
+jq -c '.id as $address | .body.data[]? | {address: $address, txID}' pages.jsonl
+```
+
+There is one line per page, the pages of one list in their order. A list that stopped early has in
+its last line the `"fingerprint"` to continue with: add it to the `query` of the same request.
+
 ## Proxy
 
 ```bash

@@ -21,6 +21,7 @@ the keys stay out of this conversation.
 | one request                                          | `get PATH` or `post PATH -d JSON`            |
 | a whole list from `/v1` (history, events)            | `get PATH --all`                             |
 | many independent requests (blocks, txids, addresses) | `batch`                                      |
+| whole lists of many addresses                        | `batch --all`                                |
 | a script or SDK that wants a TronGrid URL            | `serve` (in the background)                  |
 
 Do not loop over `get`/`post` in the shell: each call is a process that knows nothing of which keys
@@ -79,6 +80,27 @@ seq -f %.0f 70000000 70000999 |
 - Result: `{"id":..,"status":200,"body":..}`, plus `"error":{"kind","message"}` when it failed.
 - Exit code 6 means some lines failed. Keep the rest and repeat only those:
   `jq -c 'select(.error) | .id' infos.jsonl`.
+
+For progress, `wc -l` the output file while it runs: there is a line per request.
+
+### Whole lists of many addresses: `batch --all`
+
+```bash
+now=$(($(date +%s) * 1000))
+jq -R -c --argjson from $((now - 86400000)) --argjson to $now '{id: ., path: "/v1/accounts/\(.)/transactions",
+    query: {only_confirmed: true, min_timestamp: $from, max_timestamp: $to}}' addresses.txt |
+  trongrid-proxy batch --all -c 8 > pages.jsonl
+jq -c '.id as $address | .body.data[]? | {address: $address, tx: .}' pages.jsonl > txs.jsonl
+jq -c 'select(.error or .fingerprint) | {id, fingerprint, error}' pages.jsonl   # what is missing
+```
+
+- One line per **page**, so an `id` repeats; the pages of one `id` are in order, newest first. An
+  empty list is one line with `"data":[]`.
+- Give every line its own `id` (the address): the transactions do not say whose list they are from.
+- The notes on `--all` above hold: bound it with timestamps or `--max-pages N` (per list).
+- A list is complete when its last line has neither `error` nor `fingerprint`. Otherwise repeat the
+  same request with `"fingerprint"` added to `query` and append. Without a `fingerprint` in a failed
+  line, repeat the request as it was; its failed line carries no data.
 
 ### Token transfers from receipts
 

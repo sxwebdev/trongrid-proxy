@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -133,6 +136,7 @@ func TestErrorsAndExitCodes(t *testing.T) {
 		{e, []string{"keys", "add", "\xff\xfe\xff\xfe\xff\xfe\xff\xfe\xff\xfe\xff\xfe\xff\xfe\xff\xfe"}, 1, kindUsage, ""},
 		{e, []string{"--url", "nope", "get", "/x"}, 1, kindUsage, ""},
 		{e, []string{"batch", "-c", "0"}, 1, kindUsage, ""},
+		{e, []string{"batch", "--all", "--max-pages", "-1"}, 1, kindUsage, ""},
 		{e, []string{"batch", "-f", "/does/not/exist"}, 1, kindUsage, ""},
 		{e, []string{"serve", "-l", "nope"}, 1, kindUsage, ""},
 		{e, []string{"bogus"}, 1, kindUsage, ""},
@@ -282,6 +286,189 @@ func TestBatchFromFile(t *testing.T) {
 	}
 }
 
+// list serves three pages of every path, /breaks fails on the second one.
+func list(w http.ResponseWriter, r *http.Request) {
+	fp := r.URL.Query().Get("fingerprint")
+	switch {
+	case r.URL.Path == "/notalist":
+		_, _ = io.WriteString(w, `{"num":1}`)
+	case r.URL.Path == "/empty":
+		_, _ = io.WriteString(w, `{"data":[],"meta":{}}`)
+	case r.URL.Path == "/breaks" && fp == "p2":
+		w.WriteHeader(400)
+		_, _ = io.WriteString(w, `{"success":false}`)
+	case fp == "":
+		_, _ = fmt.Fprintf(w, "{\"data\": [12345678901234567890],\n \"u\":%q,\"meta\":{\"fingerprint\":\"p2\"}}", r.URL.RequestURI())
+	case fp == "p2":
+		_, _ = fmt.Fprintf(w, `{"data":[2],"u":%q,"meta":{"fingerprint":"p3"}}`, r.URL.RequestURI())
+	default:
+		_, _ = fmt.Fprintf(w, `{"data":[3],"u":%q,"meta":{}}`, r.URL.RequestURI())
+	}
+}
+
+// byID groups the output lines of a batch by id, keeping their order.
+func byID(t *testing.T, out string) map[string][]string {
+	t.Helper()
+	got := map[string][]string{}
+	for line := range strings.Lines(out) {
+		var r struct {
+			ID jsontext.Value `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("%s: %s", line, err)
+		}
+		got[string(r.ID)] = append(got[string(r.ID)], strings.TrimSuffix(line, "\n"))
+	}
+	return got
+}
+
+func TestBatchAll(t *testing.T) {
+	e := newEnv(t, list, goodKey, deadKey)
+	in := `{"id":"a","path":"/v1/a?x=1","query":{"y":2}}
+{"id":"resumed","path":"/v1/b","query":{"fingerprint":"p3","limit":5}}
+{"id":"empty","path":"/empty"}
+{"id":"breaks","path":"/breaks"}
+{"id":"broken","path":"/breaks","query":{"fingerprint":"p2"}}
+{"id":"notalist","path":"/notalist"}
+{"id":"post","path":"/v1/x","body":{}}
+{"id":"badpath","path":"/%zz"}`
+	code, out, errOut := e.run(in, "batch", "--all")
+	if code != 6 || !strings.Contains(errOut, "5 of 8 requests failed") {
+		t.Errorf("code %d, stderr %s", code, errOut)
+	}
+
+	const breaksPage1 = `{"id":"breaks","status":200,"body":{"data":[12345678901234567890],"u":"/breaks?limit=200","meta":{"fingerprint":"p2"}}}`
+	got := byID(t, out)
+	for id, want := range map[string][]string{
+		"a": {
+			`{"id":"a","status":200,"body":{"data":[12345678901234567890],"u":"/v1/a?limit=200&x=1&y=2","meta":{"fingerprint":"p2"}}}`,
+			`{"id":"a","status":200,"body":{"data":[2],"u":"/v1/a?fingerprint=p2&limit=200&x=1&y=2","meta":{"fingerprint":"p3"}}}`,
+			`{"id":"a","status":200,"body":{"data":[3],"u":"/v1/a?fingerprint=p3&limit=200&x=1&y=2","meta":{}}}`,
+		},
+		"resumed": {`{"id":"resumed","status":200,"body":{"data":[3],"u":"/v1/b?fingerprint=p3&limit=5","meta":{}}}`},
+		"empty":   {`{"id":"empty","status":200,"body":{"data":[],"meta":{}}}`},
+	} {
+		if lines := got[`"`+id+`"`]; !slices.Equal(lines, want) {
+			t.Errorf("%s:\n%s", id, strings.Join(lines, "\n"))
+		}
+	}
+
+	type failure struct {
+		Status      int
+		Body        jsontext.Value
+		Fingerprint string
+		Error       Error
+	}
+	last := func(id string, lines int) (f failure) {
+		t.Helper()
+		l := got[`"`+id+`"`]
+		if len(l) != lines {
+			t.Fatalf("%s: %d lines, want %d: %v", id, len(l), lines, l)
+		}
+		if err := json.Unmarshal([]byte(l[lines-1]), &f, json.MatchCaseInsensitiveNames(true)); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	// What was fetched stays, and the way to go on is named.
+	if first := got[`"breaks"`][0]; first != breaksPage1 {
+		t.Errorf("breaks: %s", first)
+	}
+	for id, lines := range map[string]int{"breaks": 2, "broken": 1} {
+		f := last(id, lines)
+		if f.Status != 400 || string(f.Body) != `{"success":false}` || f.Fingerprint != "p2" || f.Error.Kind != kindRefused {
+			t.Errorf("%s: %+v", id, f)
+		}
+	}
+	for _, id := range []string{"notalist", "post", "badpath"} {
+		if f := last(id, 1); f.Error.Kind != kindUsage || f.Fingerprint != "" {
+			t.Errorf("%s: %+v", id, f)
+		}
+	}
+}
+
+func TestBatchAllMaxPages(t *testing.T) {
+	e := newEnv(t, list, goodKey)
+	for pages, want := range map[string]struct {
+		lines int
+		next  string
+	}{"1": {1, "p2"}, "2": {2, "p3"}, "3": {3, ""}, "4": {3, ""}, "0": {3, ""}} {
+		code, out, errOut := e.run(`{"path":"/v1/x"}`, "batch", "--all", "--max-pages", pages)
+		lines := byID(t, out)["1"]
+		if code != 0 || errOut != "" || len(lines) != want.lines {
+			t.Errorf("%s: code %d %s\n%s", pages, code, errOut, out)
+			continue
+		}
+		for i, line := range lines {
+			var r struct {
+				Fingerprint string `json:"fingerprint"`
+			}
+			if err := json.Unmarshal([]byte(line), &r); err != nil {
+				t.Fatal(err)
+			}
+			next := ""
+			if i == len(lines)-1 {
+				next = want.next
+			}
+			if r.Fingerprint != next {
+				t.Errorf("%s pages: line %d has fingerprint %q, want %q", pages, i, r.Fingerprint, next)
+			}
+		}
+	}
+}
+
+// Pages of one list are in order and whole, also next to other lists.
+func TestBatchAllParallel(t *testing.T) {
+	e := newEnv(t, list, goodKey)
+	var in strings.Builder
+	for i := range 100 {
+		_, _ = fmt.Fprintf(&in, "{\"id\":%d,\"path\":\"/v1/%d\"}\n", i, i)
+	}
+	code, out, errOut := e.run(in.String(), "batch", "--all", "-c", "20")
+	if code != 0 {
+		t.Fatalf("code %d %s", code, errOut)
+	}
+	got := byID(t, out)
+	for i := range 100 {
+		lines := got[fmt.Sprint(i)]
+		if len(lines) != 3 {
+			t.Fatalf("%d: %v", i, lines)
+		}
+		for n, part := range []string{"?limit", "?fingerprint=p2&", "?fingerprint=p3&"} {
+			if !strings.Contains(lines[n], fmt.Sprintf(`"u":"/v1/%d%s`, i, part)) {
+				t.Errorf("%d: line %d is %s", i, n, lines[n])
+			}
+		}
+	}
+}
+
+type brokenWriter struct{ calls int }
+
+func (w *brokenWriter) Write([]byte) (int, error) {
+	w.calls++
+	return 0, io.ErrClosedPipe
+}
+
+// A list without an end must not go on when nobody reads the output.
+func TestBatchStopsWhenOutputBreaks(t *testing.T) {
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"data":[],"meta":{"fingerprint":"%d"}}`, requests.Add(1))
+	}))
+	defer srv.Close()
+
+	for _, all := range []bool{false, true} {
+		requests.Store(0)
+		out := &brokenWriter{}
+		c := newClient(srv.URL, []string{"a"}, 1000, time.Minute)
+		in := strings.NewReader(strings.Repeat("{\"path\":\"/x\"}\n", 50))
+		err := runBatch(t.Context(), c, in, out, batchOptions{concurrency: 1, all: all})
+		if !errors.Is(err, io.ErrClosedPipe) || requests.Load() != 1 || out.calls != 1 {
+			t.Errorf("all %v: %v, %d requests, %d writes", all, err, requests.Load(), out.calls)
+		}
+	}
+}
+
 func TestBatchStopsOnInterrupt(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	in, w := io.Pipe() // never closed, like a terminal
@@ -290,7 +477,7 @@ func TestBatchStopsOnInterrupt(t *testing.T) {
 
 	c := newClient("http://127.0.0.1:1", []string{"a"}, 10, time.Minute)
 	done := make(chan error)
-	go func() { done <- runBatch(ctx, c, in, io.Discard, 2) }()
+	go func() { done <- runBatch(ctx, c, in, io.Discard, batchOptions{concurrency: 2}) }()
 	select {
 	case err := <-done:
 		if kindOf(err) != kindPartial {

@@ -83,10 +83,16 @@ func newApp(stdin io.Reader, stdout, stderr io.Writer) *cli.Command {
 Output, one line per request in the order of completion; id is the line number
 when the request has none:
   {"id":1,"status":200,"body":{...}}
-  {"id":"a","status":400,"body":{...},"error":{"kind":"refused","message":"...","status":400}}`,
+  {"id":"a","status":400,"body":{...},"error":{"kind":"refused","message":"...","status":400}}
+
+With --all there is one line per page, the pages of a request in their order. A
+list that stopped early (--max-pages or an error) has in its last line the
+"fingerprint" to continue with, as a query parameter of the same request.`,
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "file", Aliases: []string{"f"}, Value: "-", Usage: "read requests from `FILE` (-: stdin)"},
 					&cli.IntFlag{Name: "concurrency", Aliases: []string{"c"}, Value: 10, Usage: "requests in flight"},
+					&cli.BoolFlag{Name: "all", Usage: "fetch all pages of every request, which must be a /v1 list"},
+					&cli.IntFlag{Name: "max-pages", Usage: "stop --all after `N` pages of a request (0: no limit)"},
 				},
 				Action: a.batch,
 			},
@@ -206,6 +212,9 @@ func (a *app) batch(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Int("concurrency") < 1 {
 		return errorf(kindUsage, "--concurrency must be positive")
 	}
+	if cmd.Int("max-pages") < 0 {
+		return errorf(kindUsage, "--max-pages must not be negative")
+	}
 	c, err := client(cmd)
 	if err != nil {
 		return err
@@ -219,7 +228,11 @@ func (a *app) batch(ctx context.Context, cmd *cli.Command) error {
 		defer func() { _ = f.Close() }()
 		in = f
 	}
-	return runBatch(ctx, c, in, a.stdout, cmd.Int("concurrency"))
+	return runBatch(ctx, c, in, a.stdout, batchOptions{
+		concurrency: cmd.Int("concurrency"),
+		all:         cmd.Bool("all"),
+		maxPages:    cmd.Int("max-pages"),
+	})
 }
 
 func (a *app) serve(ctx context.Context, cmd *cli.Command) error {

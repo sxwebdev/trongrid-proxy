@@ -33,7 +33,15 @@ type batchResult struct {
 	ID     jsontext.Value `json:"id"`
 	Status int            `json:"status,omitzero"`
 	Body   jsontext.Value `json:"body,omitzero"`
-	Error  *Error         `json:"error,omitzero"`
+	// Fingerprint is the page to continue with when a list stopped before its end.
+	Fingerprint string `json:"fingerprint,omitzero"`
+	Error       *Error `json:"error,omitzero"`
+}
+
+type batchOptions struct {
+	concurrency int
+	all         bool // walk the pages of every request
+	maxPages    int
 }
 
 func (b batchRequest) request() (Request, error) {
@@ -76,8 +84,8 @@ type batchLine struct {
 }
 
 // runBatch executes the JSONL requests of in and writes the results as JSONL in
-// the order they complete.
-func runBatch(ctx context.Context, c *Client, in io.Reader, out io.Writer, concurrency int) error {
+// the order they complete: one per request, or one per page with opts.all.
+func runBatch(ctx context.Context, c *Client, in io.Reader, out io.Writer, opts batchOptions) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -95,6 +103,19 @@ func runBatch(ctx context.Context, c *Client, in io.Reader, out io.Writer, concu
 		total, failed int
 		writeErr      error
 	)
+	write := func(res batchResult) error {
+		data, err := json.Marshal(res, lenient)
+		mu.Lock()
+		defer mu.Unlock()
+		if err == nil && writeErr == nil {
+			_, err = out.Write(append(data, '\n'))
+		}
+		if err != nil && writeErr == nil {
+			writeErr = err
+			cancel()
+		}
+		return writeErr
+	}
 	worker := func() {
 		for {
 			var line batchLine
@@ -108,25 +129,16 @@ func runBatch(ctx context.Context, c *Client, in io.Reader, out io.Writer, concu
 				}
 			}
 
-			res := runLine(ctx, c, line)
-			data, err := json.Marshal(res, lenient)
-
+			ok = runLine(ctx, c, line, opts, write)
 			mu.Lock()
 			total++
-			if res.Error != nil {
+			if !ok {
 				failed++
-			}
-			if err == nil {
-				_, err = out.Write(append(data, '\n'))
-			}
-			if err != nil && writeErr == nil {
-				writeErr = err
-				cancel()
 			}
 			mu.Unlock()
 		}
 	}
-	for range concurrency {
+	for range opts.concurrency {
 		wg.Go(worker)
 	}
 	wg.Wait()
@@ -166,13 +178,18 @@ func readLines(ctx context.Context, in io.Reader, lines chan<- batchLine) error 
 	}
 }
 
-func runLine(ctx context.Context, c *Client, line batchLine) batchResult {
+// runLine executes one request and reports whether it succeeded.
+func runLine(ctx context.Context, c *Client, line batchLine, opts batchOptions, write func(batchResult) error) (ok bool) {
 	res := batchResult{ID: jsontext.Value(strconv.Itoa(line.number))}
+	fail := func(err error) bool {
+		res.Error = asError(err)
+		_ = write(res) // runBatch reports it
+		return false
+	}
 
 	var b batchRequest
 	if err := json.Unmarshal(line.data, &b, json.RejectUnknownMembers(true)); err != nil {
-		res.Error = errorf(kindUsage, "line %d: %s", line.number, err)
-		return res
+		return fail(errorf(kindUsage, "line %d: %s", line.number, err))
 	}
 	if b.ID != nil && b.ID.Kind() != 'n' {
 		res.ID = b.ID
@@ -180,23 +197,37 @@ func runLine(ctx context.Context, c *Client, line batchLine) batchResult {
 	if b.Body.Kind() == 'n' { // an explicit null is an absent body
 		b.Body = nil
 	}
-
 	r, err := b.request()
 	if err != nil {
-		res.Error = asError(err)
-		return res
-	}
-	resp, err := c.Do(ctx, r)
-	if err != nil {
-		res.Error = asError(err)
-		return res
+		return fail(err)
 	}
 
+	if opts.all {
+		if r.Method != http.MethodGet {
+			return fail(errorf(kindUsage, "--all needs GET requests"))
+		}
+		next, failed, err := eachPage(ctx, c, r, opts.maxPages, func(resp *Response, _ page, next string) error {
+			return write(batchResult{ID: res.ID, Status: resp.Status, Body: jsonBody(resp.Body), Fingerprint: next})
+		})
+		if err == nil {
+			return true
+		}
+		res.Fingerprint = next
+		if failed != nil {
+			res.Status, res.Body = failed.Status, jsonBody(failed.Body)
+		}
+		return fail(err)
+	}
+
+	resp, err := c.Do(ctx, r)
+	if err != nil {
+		return fail(err)
+	}
 	res.Status, res.Body = resp.Status, jsonBody(resp.Body)
 	if err := resp.Err(); err != nil {
-		res.Error = asError(err)
+		return fail(err)
 	}
-	return res
+	return write(res) == nil
 }
 
 // jsonBody returns the body as JSON on one line; text becomes a JSON string.
