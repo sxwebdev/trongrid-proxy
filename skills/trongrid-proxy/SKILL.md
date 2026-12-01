@@ -114,7 +114,7 @@ Global flags go before the command: `trongrid-proxy --timeout 5m batch ...`. Rat
 out within `--timeout` (1m for each request, page or batch line, not for the whole run), so do not add your own sleeps or retries.
 
 `keys validate` **deletes** the keys TronGrid rejects. Run it only when the user asks; `--dry-run`
-only reports.
+only reports. The previous config is kept next to it as `.bak`.
 
 ## What TronGrid answers with exit code 0 and still is not data
 
