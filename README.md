@@ -1,7 +1,8 @@
 # trongrid-proxy
 
 Sends any request to [TronGrid](https://developers.tron.network/reference) with your API keys.
-Keys are used round-robin; when one is rate limited or rejected, the request goes on with the next.
+Every request takes the next key, round-robin over all of them. If that key is rate limited or
+rejected, the same request is retried at once with the following one.
 
 ## Install
 
