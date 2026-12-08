@@ -1,9 +1,14 @@
 ---
 name: trongrid-proxy
-description: Fetch any data from the Tron blockchain through TronGrid with the `trongrid-proxy` CLI, which rotates many API keys so that requests do not hit rate limits. Use this skill whenever a task needs real on-chain Tron data — accounts, TRX and TRC20 (USDT) balances, transactions and receipts, transfer history of an address, blocks or block ranges, contract events, constant contract calls, energy and bandwidth, JSON-RPC — and especially for bulk exports, backfills and reconciliations over thousands of requests. Use it instead of curl against api.trongrid.io, and when someone hits TronGrid 429, "request rate exceeded" or "ApiKey not exists", wants to add or check TronGrid API keys, or needs a local TronGrid endpoint for an SDK. Triggers on "достань из тронгрида", "выгрузи транзакции по адресу", "посмотри баланс в tron", "последний блок", "проверь ключи trongrid". Not for writing Go code against a Tron node (use gotron) or for signing transactions.
+description: Fetch any data from the Tron blockchain through TronGrid with the `trongrid-proxy` CLI, which rotates many API keys so that requests do not hit rate limits. Use this skill whenever a task needs real on-chain Tron data — accounts, TRX and TRC20 (USDT) balances, transactions and receipts, transfer history of an address, blocks or block ranges, contract events, constant contract calls, energy and bandwidth, JSON-RPC — and especially for bulk exports, backfills and reconciliations over thousands of requests. Use it instead of curl against api.trongrid.io, and when someone hits TronGrid 429, "request rate exceeded" or "ApiKey not exists", wants to add or check TronGrid API keys, or needs a local TronGrid endpoint for an SDK. Triggers on "достань из тронгрида", "выгрузи транзакции по адресу", "посмотри баланс в tron", "последний блок", "проверь ключи trongrid". Not for Ethereum, BSC, Polygon, Arbitrum, Base and other EVM chains (use evm-proxy), for writing Go code against a Tron node (use gotron) or for signing transactions.
 ---
 
 # trongrid-proxy
+
+Tron only: `T...` addresses, TRX, TRC20, TronGrid. For Ethereum, BSC, Polygon, Arbitrum, Base and the
+other EVM chains (`0x...` addresses, ETH, ERC-20, BEP-20) use the `evm-proxy` CLI and its skill
+instead. When a task says only "USDT" or "the address", the address tells the chain: `T...` is Tron,
+`0x...` is an EVM chain.
 
 A CLI that sends any request to TronGrid with the user's API keys, moving to another key when one
 is rate limited. You never handle the keys: do not read or print the config file, and do not add
@@ -172,3 +177,6 @@ The full list of endpoints is at https://developers.tron.network/reference.
 ## Other networks
 
 `--url https://nile.trongrid.io` or `--url https://api.shasta.trongrid.io`, before the command.
+
+EVM chains are not served here, even though TronGrid's `/jsonrpc` speaks the same JSON-RPC: for
+them use `evm-proxy` (`evm-proxy rpc eth eth_blockNumber`).
