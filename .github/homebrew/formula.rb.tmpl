@@ -1,0 +1,41 @@
+class TrongridProxy < Formula
+  desc "Any TronGrid request, with API key rotation"
+  homepage "https://github.com/sxwebdev/trongrid-proxy"
+  license "MIT"
+
+  # Pre-built binaries of the GitHub release: installing needs no Go.
+  on_macos do
+    on_arm do
+      url "@BASE@/trongrid-proxy_@VERSION@_darwin_arm64.tar.gz"
+      sha256 "@SHA_darwin_arm64@"
+    end
+    on_intel do
+      url "@BASE@/trongrid-proxy_@VERSION@_darwin_amd64.tar.gz"
+      sha256 "@SHA_darwin_amd64@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "@BASE@/trongrid-proxy_@VERSION@_linux_arm64.tar.gz"
+      sha256 "@SHA_linux_arm64@"
+    end
+    on_intel do
+      url "@BASE@/trongrid-proxy_@VERSION@_linux_amd64.tar.gz"
+      sha256 "@SHA_linux_amd64@"
+    end
+  end
+
+  def install
+    bin.install "trongrid-proxy"
+  end
+
+  test do
+    assert_match "trongrid-proxy version v#{version}", shell_output("#{bin}/trongrid-proxy --version")
+
+    # Without keys it stops before the network, with its own error.
+    (testpath/"config.yaml").write ""
+    output = shell_output("#{bin}/trongrid-proxy --config #{testpath}/config.yaml get /wallet/getnowblock 2>&1", 3)
+    assert_match "no_keys", output
+  end
+end

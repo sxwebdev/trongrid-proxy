@@ -47,7 +47,7 @@ func newApp(stdin io.Reader, stdout, stderr io.Writer) *cli.Command {
 		Name:        "trongrid-proxy",
 		Usage:       "any TronGrid request, with API key rotation",
 		Description: appDescription,
-		Version:     version(),
+		Version:     appVersion(),
 		Reader:      stdin,
 		Writer:      stdout,
 		ErrWriter:   stderr,
@@ -147,7 +147,13 @@ func queryFlag() cli.Flag {
 	return &cli.StringSliceFlag{Name: "query", Aliases: []string{"q"}, Usage: "query parameter `NAME=VALUE` (repeatable)"}
 }
 
-func version() string {
+// version is set by release builds: -ldflags "-X main.version=v1.2.3".
+var version string
+
+func appVersion() string {
+	if version != "" {
+		return version
+	}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
 		return info.Main.Version
 	}

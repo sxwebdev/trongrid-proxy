@@ -14,8 +14,9 @@ A CLI that sends any request to TronGrid with the user's API keys, moving to ano
 is rate limited. You never handle the keys: do not read or print the config file, and do not add
 `TRON-PRO-API-KEY` yourself.
 
-Check that it is ready: `trongrid-proxy keys list` (exit code 0 and `total` above 0; keys are masked). If the
-command is missing: `go install github.com/sxwebdev/trongrid-proxy@latest`. If there are no keys,
+Check that it is ready: `trongrid-proxy keys list` (exit code 0 and `total` above 0; keys are masked). If the command is missing, ask the user to install it:
+`brew install sxwebdev/tap/trongrid-proxy` (no Go needed; once before it, `brew trust --tap sxwebdev/tap`),
+or `go install github.com/sxwebdev/trongrid-proxy@latest`. If there are no keys,
 ask the user to run `trongrid-proxy keys add` in their own terminal: it has a hidden prompt, so
 the keys stay out of this conversation.
 
